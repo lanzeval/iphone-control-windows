@@ -1,0 +1,667 @@
+diff --git a/lib/pairing.c b/lib/pairing.c
+index 158d11d..f14b661 100644
+--- a/lib/pairing.c
++++ b/lib/pairing.c
+@@ -245,6 +245,10 @@ char *get_token(char **cursor, char *token_name, char start_char, char end_char)
+ bool
+ pairing_digest_verify(const char *method, const char * authorization, const char *password) {
+   /* RFC 2617 HTTP md5 Digest password authentication */
++    if (!method || !authorization || !password || !*method || !*password ||
++        strncasecmp(authorization, "Digest ", 7)) {
++        return false;
++    }
+     size_t authlen = strlen(authorization);
+     char *sentence = (char *) malloc(authlen + 1);
+     if (!sentence) {
+@@ -298,6 +302,15 @@ pairing_digest_verify(const char *method, const char * authorization, const char
+     }
+     response = get_token(&cursor, "response", '\"', '\"');
+ 
++    /* A client may send cached, truncated, or otherwise incomplete credentials.
++     * Reject them so SETUP can issue a fresh challenge; never dereference a
++     * missing token while calculating the digest. */
++    if (!username || !realm || !nonce || !*nonce || !uri || !*uri || !response ||
++        (qop && (!nc || !*nc || !cnonce || !*cnonce || strcmp(qop, "auth")))) {
++        free(sentence);
++        return false;
++    }
++
+ #ifdef test_digest
+     printf("username: [%s]  realm: [%s]\n", username, realm);
+     printf("nonce: [%s]\n", nonce);
+diff --git a/lib/raop.c b/lib/raop.c
+index a05c2e9..1cd07d3 100644
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -124,6 +124,11 @@ struct raop_conn_s {
+ };
+ typedef struct raop_conn_s raop_conn_t;
+ 
++static void diagnostic_event(raop_t *raop, unsigned int event) {
++    if (raop->callbacks.diagnostic_event)
++        raop->callbacks.diagnostic_event(raop->callbacks.cls, event);
++}
++
+ #include "raop_handlers.h"
+ #include "http_handlers.h"
+ 
+@@ -221,6 +226,19 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+     if (!method  || !url || !protocol) {
+         return;
+     }
++    unsigned int request_event = PHONE_DIAG_REQUEST_OTHER;
++    if (!strcmp(url, "/info") || !strncmp(url, "/info?", 6)) request_event = PHONE_DIAG_REQUEST_INFO;
++    else if (!strcmp(url, "/pair-pin-start")) request_event = PHONE_DIAG_REQUEST_PAIR_PIN_START;
++    else if (!strcmp(url, "/pair-setup-pin")) request_event = PHONE_DIAG_REQUEST_PAIR_SETUP_PIN;
++    else if (!strcmp(url, "/pair-setup")) request_event = PHONE_DIAG_REQUEST_PAIR_SETUP;
++    else if (!strcmp(url, "/pair-verify")) request_event = PHONE_DIAG_REQUEST_PAIR_VERIFY;
++    else if (!strcmp(url, "/fp-setup")) request_event = PHONE_DIAG_REQUEST_FP_SETUP;
++    else if (!strcmp(url, "/feedback")) request_event = PHONE_DIAG_REQUEST_FEEDBACK;
++    else if (!strcmp(method, "OPTIONS")) request_event = PHONE_DIAG_REQUEST_OPTIONS;
++    else if (!strcmp(method, "SETUP")) request_event = PHONE_DIAG_REQUEST_SETUP;
++    else if (!strcmp(method, "RECORD")) request_event = PHONE_DIAG_REQUEST_RECORD;
++    else if (!strcmp(method, "TEARDOWN")) request_event = PHONE_DIAG_REQUEST_TEARDOWN;
++    diagnostic_event(raop, request_event);
+ 
+ #define MAX_HDR_FIELDS 20
+ #define MAX_HDR_FIELD_LEN 64
+@@ -230,6 +248,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+     int num_fields;
+     http_request_header_get_size(request, &num_fields, &max_field_len, &max_value_len);
+     if (num_fields > MAX_HDR_FIELDS || max_field_len > MAX_HDR_FIELD_LEN || max_value_len > MAX_HDR_VALUE_LEN) {
++        diagnostic_event(raop, PHONE_DIAG_REJECTED_HEADERS);
+         logger_log(raop->logger, LOGGER_ERR, "rejecting request with overlong headers: %d fields,"
+                    "max field_name length %d, max field value length %d",
+                    num_fields, (int) max_field_len, (int) max_value_len);
+@@ -245,6 +264,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+     if (cseq_req) {
+         int cseq_val = parse_int(cseq_req);
+         if (cseq_val < 0) {
++            diagnostic_event(raop, PHONE_DIAG_REJECTED_CSEQ);
+             logger_log(raop->logger, LOGGER_ERR, "rejecting request with invalid CSeq value %s", cseq_req);
+             return;   //CSeq header field had invalid value
+         }
+@@ -261,6 +281,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+ 
+  /* this rejects messages from _airplay._tcp for video streaming protocol unless bool raop->hls_support is true*/   
+     if (!cseq && !raop->hls_support && !ble) {
++        diagnostic_event(raop, PHONE_DIAG_IGNORED_NO_CSEQ);
+         logger_log(raop->logger, LOGGER_INFO, "ignoring AirPlay video streaming request (use option -hls to activate HLS support)");
+         return;
+     }
+@@ -281,6 +302,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+                         raop->callbacks.video_reset(raop->callbacks.cls, RESET_TYPE_NOHOLD);
+                     }
+                 } else {
++                    diagnostic_event(raop, PHONE_DIAG_REJECTED_CONFLICT);
+                     logger_log(raop->logger, LOGGER_WARNING, "rejecting new connection request from %s", ipaddr);
+                     *response = http_response_create();
+                     http_response_init(*response, protocol, 409, "Conflict: Server is connected to another client");
+@@ -494,6 +516,11 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+     http_response_finish(*response, response_data, response_datalen);
+     int len = 0;
+     const char *data = http_response_get_data(*response, &len);
++    const char *status_start = data ? strchr(data, ' ') : NULL;
++    int response_code = status_start ? atoi(status_start + 1) : 0;
++    diagnostic_event(raop, response_code >= 200 && response_code < 300 ? PHONE_DIAG_RESPONSE_OK :
++        response_code == 401 ? PHONE_DIAG_RESPONSE_UNAUTHORIZED :
++        response_code >= 400 ? PHONE_DIAG_RESPONSE_REJECTED : PHONE_DIAG_RESPONSE_OTHER);
+     if (response_data && response_datalen > 0) {
+         len -= response_datalen;
+     } else {
+diff --git a/lib/raop.h b/lib/raop.h
+index dd9c774..0cd9ccd 100644
+--- a/lib/raop.h
++++ b/lib/raop.h
+@@ -22,6 +22,7 @@
+ #include "stream.h"
+ #include "raop_ntp.h"
+ #include "airplay_video.h"
++#include "phone_diagnostics.h"
+ 
+ #define RAOP_API
+ #define MAX_AIRPLAY_VIDEO 10
+@@ -81,6 +82,7 @@ typedef enum reset_type_e {
+ 
+ struct raop_callbacks_s {
+     void* cls;
++    void (*diagnostic_event)(void *cls, unsigned int event);
+ 
+     void  (*audio_process)(void *cls, raop_ntp_t *ntp, audio_decode_struct *data);
+     void  (*video_process)(void *cls, raop_ntp_t *ntp, video_decode_struct *data);
+diff --git a/lib/raop_handlers.h b/lib/raop_handlers.h
+index d1ecdf5..fbe88ec 100644
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -434,6 +434,7 @@ raop_handler_pairsetup_pin(raop_conn_t *conn,
+         return;
+     }
+  authentication_failed:;
++    diagnostic_event(raop, PHONE_DIAG_PAIRING_FAILED);
+     http_response_init(response, "RTSP/1.0", 470, "Client Authentication Failure");
+ }
+ 
+@@ -450,6 +451,7 @@ raop_handler_pairsetup(raop_conn_t *conn,
+     //data =
+     http_request_get_data(request, &datalen);
+     if (datalen != 32) {
++        diagnostic_event(raop, PHONE_DIAG_PAIR_SETUP_INVALID);
+         logger_log(raop->logger, LOGGER_ERR, "Invalid pair-setup data");
+         return;
+     }
+@@ -487,12 +489,14 @@ raop_handler_pairverify(raop_conn_t *conn,
+ 
+     data = (unsigned char *) http_request_get_data(request, &datalen);
+     if (datalen < 4) {
++        diagnostic_event(raop, PHONE_DIAG_PAIR_VERIFY_INVALID);
+         logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+         return;
+     }
+     switch (data[0]) {
+     case 1:
+         if (datalen != 4 + X25519_KEY_SIZE + ED25519_KEY_SIZE) {
++            diagnostic_event(raop, PHONE_DIAG_PAIR_VERIFY_INVALID);
+             logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+             return;
+         }
+@@ -531,11 +535,13 @@ raop_handler_pairverify(raop_conn_t *conn,
+     case 0:
+         logger_log(raop->logger, LOGGER_DEBUG, "2nd pair-verify step: checking signature");
+         if (datalen != 4 + PAIRING_SIG_SIZE) {
++            diagnostic_event(raop, PHONE_DIAG_PAIR_VERIFY_INVALID);
+             logger_log(raop->logger, LOGGER_ERR, "Invalid pair-verify data");
+             return;
+         }
+ 
+         if (pairing_session_finish(conn->session, data + 4)) {
++            diagnostic_event(raop, PHONE_DIAG_PAIR_VERIFY_FAILED);
+             logger_log(raop->logger, LOGGER_ERR, "Incorrect pair-verify signature");
+             http_response_set_disconnect(response, 1);
+             return;
+@@ -558,6 +564,7 @@ raop_handler_fpsetup(raop_conn_t *conn,
+     data = (unsigned char *) http_request_get_data(request, &datalen);
+     if (datalen == 16) {
+         if (data[4] != 0x03) {
++            diagnostic_event(raop, PHONE_DIAG_FP_SETUP_UNSUPPORTED);
+             logger_log(raop->logger, LOGGER_ERR, " Client sent an unsupported type 0x%02x FairPlay challenge:\n"
+             "Only type 0x03 can be handled using publically-available information", data[4]);
+             http_response_init(response, "RTSP/1.0", 501, "Not Implemented");
+@@ -589,6 +596,7 @@ raop_handler_fpsetup(raop_conn_t *conn,
+         }
+     } else {
+         logger_log(raop->logger, LOGGER_ERR, "Invalid fp-setup data length");
++        diagnostic_event(raop, PHONE_DIAG_FP_SETUP_INVALID);
+         return;
+     }
+ }
+@@ -716,7 +724,11 @@ raop_handler_setup(raop_conn_t *conn,
+                         }
+                     }
+                     const char *method = http_request_get_method(request);
+-                    conn->authenticated = pairing_digest_verify(method, authorization, password);
++                    /* A new TCP session can send a cached Authorization before
++                     * we have issued a nonce. Challenge it again instead of
++                     * comparing the cached value against a null server nonce. */
++                    conn->authenticated = raop->nonce && *raop->nonce &&
++                        pairing_digest_verify(method, authorization, password);
+                     if (!conn->authenticated) {
+                         // if random_pw is used, the auth_fail_count will be the number of times it is displayed after creation
+                         if (len != -1) {
+@@ -741,8 +753,10 @@ raop_handler_setup(raop_conn_t *conn,
+                         raop->nonce = NULL;
+                     }
+                     logger_log(raop->logger, LOGGER_INFO, "Client authentication %s", (conn->authenticated ? "success" : "failure"));
++                    diagnostic_event(raop, conn->authenticated ? PHONE_DIAG_AUTH_SUCCEEDED : PHONE_DIAG_AUTH_FAILED);
+                 }
+                 if (!conn->authenticated) {
++                    diagnostic_event(raop, PHONE_DIAG_AUTH_CHALLENGE);
+                     /* create a nonce */
+                     const char *url = http_request_get_url(request);
+                     unsigned char nonce[16] = { '\0' };
+diff --git a/lib/raop_rtp_mirror.c b/lib/raop_rtp_mirror.c
+index 648ee01..f58d78f 100644
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -168,6 +168,10 @@ raop_rtp_mirror_init_aes(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t *streamCon
+ }
+ 
+ #define RAOP_PACKET_LEN 32768
++static void mirror_diagnostic(raop_rtp_mirror_t *mirror, unsigned int event) {
++    if (mirror->callbacks.diagnostic_event)
++        mirror->callbacks.diagnostic_event(mirror->callbacks.cls, event);
++}
+ /**
+  * Mirror
+  */
+@@ -204,6 +208,7 @@ raop_rtp_mirror_thread(void *arg)
+         struct timeval tv;
+         MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+         if (!raop_rtp_mirror->running) {
++            mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_STOP_REQUESTED);
+             MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+             logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "raop_rtp_mirror->running is no longer true");
+             break;
+@@ -230,6 +235,7 @@ raop_rtp_mirror_thread(void *arg)
+             continue;
+         } else if (ret == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_SELECT_FAILED);
+             logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                        "raop_rtp_mirror error in select %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -245,10 +251,12 @@ raop_rtp_mirror_thread(void *arg)
+             stream_fd = accept(raop_rtp_mirror->mirror_data_sock, (struct sockaddr *)&saddr, &saddrlen);
+             if (stream_fd == -1) {
+                 int sock_err = SOCKET_GET_ERROR();
++                mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_ACCEPT_FAILED);
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                            "raop_rtp_mirror error in accept %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                 break;
+             }
++            mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_ACCEPTED);
+ 
+             // We're calling recv for a certain amount of data, so we need a timeout
+             struct timeval tv;
+@@ -256,6 +264,7 @@ raop_rtp_mirror_thread(void *arg)
+             tv.tv_usec = 5000;
+             if (setsockopt(stream_fd, SOL_SOCKET, SO_RCVTIMEO, CAST &tv, sizeof(tv)) < 0) {
+                 int sock_err = SOCKET_GET_ERROR();
++                mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_TIMEOUT_CONFIG_FAILED);
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                            "raop_rtp_mirror could not set stream socket timeout %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                 break;
+@@ -302,6 +311,7 @@ raop_rtp_mirror_thread(void *arg)
+             }
+ 
+             if (payload == NULL && ret == 0) {
++                mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_HEADER_CLOSED);
+                 logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
+                            "raop_rtp_mirror tcp socket was closed by client (recv returned 0); got %d bytes of 128 byte header",readstart);
+                 FD_CLR(stream_fd, &rfds);
+@@ -310,6 +320,7 @@ raop_rtp_mirror_thread(void *arg)
+             } else if (payload == NULL && ret == -1) {
+                 int sock_err = SOCKET_GET_ERROR();
+                 if (sock_err == SOCKET_ERRORNAME(EAGAIN) || sock_err == SOCKET_ERRORNAME(EWOULDBLOCK)) continue; // Timeouts can happen even if the connection is fine
++                mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_HEADER_READ_FAILED);
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                            "raop_rtp_mirror error  in header recv: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                 if (sock_err == SOCKET_ERRORNAME(ECONNRESET)) conn_reset = true;; 
+@@ -380,11 +391,13 @@ raop_rtp_mirror_thread(void *arg)
+             }
+ 
+             if (ret == 0) {
++                mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_PAYLOAD_CLOSED);
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror tcp socket was closed by client (recv returned 0)");
+                 break;
+             } else if (ret == -1) {
+                 int sock_err = SOCKET_GET_ERROR();
+                 if (sock_err == SOCKET_ERRORNAME(EAGAIN) || sock_err == SOCKET_ERRORNAME(EWOULDBLOCK)) continue; // Timeouts can happen even if the connection is fine
++                mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_PAYLOAD_READ_FAILED);
+                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror error in recv: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+                 if (errno == SOCKET_ERRORNAME(ECONNRESET)) conn_reset = true;
+                 break;
+@@ -605,6 +618,7 @@ raop_rtp_mirror_thread(void *arg)
+                            width_source, height_source, x_offset, y_offset, width, height);
+ 
+                 if (payload_size == 0) {
++                    mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_NON_H264);
+                     logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror: received type 0x01 packet with no payload:\n"
+                                "this indicates non-h264 video but Airplay features bit 42 (SupportsScreenMultiCodec) is not set\n"
+                                "use startup option \"-h265\" to set this bit and support h265 (4K) video");
+@@ -618,12 +632,14 @@ raop_rtp_mirror_thread(void *arg)
+                     /* hvc1 HECV detected */
+                     if (codec == VIDEO_CODEC_UNKNOWN) {
+                         codec = VIDEO_CODEC_H265;
++                        mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_CODEC_H265);
+                         h265_video = true;
+                         if (raop_rtp_mirror->callbacks.video_set_codec_and_size(raop_rtp_mirror->callbacks.cls, codec,
+                                                                                 (unsigned short) width_source, (unsigned short) height_source,
+                                                                                 (unsigned short) x_offset, (unsigned short) y_offset,
+                                                                                 (unsigned short) width, (unsigned short) height)  < 0) {
+                             logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "failed to set video codec as H265 ");
++                            mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_CODEC_REJECTED);
+                             /* drop connection */
+                             conn_reset = true;
+                             break;
+@@ -707,12 +723,14 @@ raop_rtp_mirror_thread(void *arg)
+                 } else {
+                     if (codec == VIDEO_CODEC_UNKNOWN) {
+                         codec = VIDEO_CODEC_H264;
++                        mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_CODEC_H264);
+                         h265_video = false;
+                         if (raop_rtp_mirror->callbacks.video_set_codec_and_size(raop_rtp_mirror->callbacks.cls, codec,
+                                                                                 (unsigned short) width_source, (unsigned short) height_source,
+                                                                                 (unsigned short) x_offset, (unsigned short) y_offset,
+                                                                                 (unsigned short) width, (unsigned short) height)  < 0) {
+                             logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "failed to set video codec as H264 ");
++                            mirror_diagnostic(raop_rtp_mirror, PHONE_DIAG_MIRROR_CODEC_REJECTED);
+                             /* drop connection */
+                             conn_reset = true;
+                             break;
+diff --git a/renderers/CMakeLists.txt b/renderers/CMakeLists.txt
+index 01a4eed..439db13 100644
+--- a/renderers/CMakeLists.txt
++++ b/renderers/CMakeLists.txt
+@@ -49,6 +49,7 @@ add_library( renderers
+              STATIC
+              audio_renderer.c
+              video_renderer.c
++             phone_pipe.c
+              mux_renderer.c )
+ 
+ target_link_libraries ( renderers PUBLIC airplay )
+diff --git a/renderers/video_renderer.c b/renderers/video_renderer.c
+index 4b3ec82..3ec66a7 100644
+--- a/renderers/video_renderer.c
++++ b/renderers/video_renderer.c
+@@ -23,6 +23,7 @@
+ #include <gst/gst.h>
+ #include <gst/app/gstappsrc.h>
+ #include "video_renderer.h"
++#include "phone_pipe.h"
+ #include <gst/video/videooverlay.h>
+ 
+ static uintptr_t external_window_handle = 0;
+@@ -377,7 +378,7 @@ void video_renderer_init(logger_t *render_logger, const char *server_name, video
+             if (jpeg_pipeline) {
+                 g_string_append(launch, "jpegdec ");
+             } else {
+-                g_string_append(launch, "queue ! ");
++                g_string_append(launch, phone_pipe_enabled() ? "queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 ! " : "queue ! ");
+                 g_string_append(launch, parser);
+                 g_string_append(launch, " ! ");
+                 if (!rtp) {
+@@ -396,6 +397,9 @@ void video_renderer_init(logger_t *render_logger, const char *server_name, video
+                 if (jpeg_pipeline) {
+                     g_string_append(launch, " imagefreeze allow-replace=TRUE ! textoverlay name=metadata_overlay ! ");
+                 }
++                if (phone_pipe_enabled() && !jpeg_pipeline) {
++                    g_string_append(launch, "video/x-raw,width=(int)[1,1600],height=(int)[1,1600],pixel-aspect-ratio=(fraction)1/1 ! videorate drop-only=true max-rate=30 ! jpegenc quality=85 ! appsink name=iphone_frames emit-signals=true max-buffers=1 drop=true sync=false");
++                } else {
+                 g_string_append(launch, videosink);
+                 g_string_append(launch, " name=");
+                 g_string_append(launch, videosink);
+@@ -409,6 +413,7 @@ void video_renderer_init(logger_t *render_logger, const char *server_name, video
+                     g_string_append(launch, " sync=false");
+                     sync = false;
+                 }
++                }
+             }
+             if (!strcmp(renderer_type[i]->codec, h264)) {
+                 char *pos = launch->str;
+@@ -437,12 +442,14 @@ void video_renderer_init(logger_t *render_logger, const char *server_name, video
+                 g_clear_error (&error);
+             }
+             g_assert (renderer_type[i]->pipeline);
++            if (phone_pipe_enabled() && !jpeg_pipeline) phone_pipe_attach(renderer_type[i]->pipeline);
+             GstClock *clock = gst_system_clock_obtain();
+             g_object_set(clock, "clock-type", GST_CLOCK_TYPE_REALTIME, NULL);
+             gst_pipeline_use_clock(GST_PIPELINE_CAST(renderer_type[i]->pipeline), clock);
+             renderer_type[i]->appsrc = gst_bin_get_by_name (GST_BIN (renderer_type[i]->pipeline), "video_source");
+             g_assert(renderer_type[i]->appsrc);
+             g_object_set(renderer_type[i]->appsrc, "caps", caps, "stream-type", 0, "is-live", TRUE, "format", GST_FORMAT_TIME, NULL);
++            if (phone_pipe_enabled()) g_object_set(renderer_type[i]->appsrc, "max-buffers", (guint64)4, "block", TRUE, "do-timestamp", TRUE, NULL);
+             g_string_free(launch, TRUE);
+             gst_caps_unref(caps);
+             gst_object_unref(clock);
+@@ -522,6 +529,24 @@ void video_renderer_resume() {
+     }
+ }
+ 
++bool video_renderer_pipe_new_sender() {
++    if (!phone_pipe_enabled()) return true;
++    /* Called at negotiated mirror-stream start, before its producer thread.
++     * Overlap is rejected by the caller. NULL joins decoder tasks and discards
++     * every queued old sample before the bridge admits the new generation. */
++    for (int i = 0; i < n_renderers; ++i) {
++        if (!renderer_type[i] || !renderer_type[i]->pipeline) continue;
++        GstState state = GST_STATE_VOID_PENDING;
++        if (gst_element_set_state(renderer_type[i]->pipeline, GST_STATE_NULL) == GST_STATE_CHANGE_FAILURE)
++            return false;
++        if (gst_element_get_state(renderer_type[i]->pipeline, &state, NULL, 2 * GST_SECOND) == GST_STATE_CHANGE_FAILURE || state != GST_STATE_NULL)
++            return false;
++    }
++    renderer = NULL;
++    first_packet = true;
++    return true;
++}
++
+ void video_renderer_start() {
+     GstState state;
+     const gchar *state_name = NULL;
+@@ -643,6 +668,7 @@ uint64_t video_renderer_render_buffer(unsigned char* data, int *data_len, int *n
+      * may  precede a VCL NAL. Each NAL starts with 0x00 0x00 0x00 0x01 and is    *
+      * byte-aligned: the first byte of invalid data (decryption failed) is 0x01   */
+     if (data[0]) {
++        phone_pipe_diagnostic(PHONE_DIAG_RENDERER_INVALID_VIDEO);
+         logger_log(logger, LOGGER_ERR, "*** ERROR decryption of video packet failed ");
+     } else {
+         if (first_packet) {
+@@ -934,6 +960,14 @@ static gboolean gstreamer_video_pipeline_bus_callback(GstBus *bus, GstMessage *m
+         gboolean flushing = FALSE;
+         gboolean closed_window = FALSE;
+         gst_message_parse_error (message, &err, &debug);
++        phone_pipe_diagnostic(PHONE_DIAG_RENDERER_ERROR);
++        phone_pipe_renderer_error(message, err, debug);
++        if (err->domain == GST_CORE_ERROR && err->code == GST_CORE_ERROR_NEGOTIATION)
++            phone_pipe_diagnostic(PHONE_DIAG_RENDERER_NEGOTIATION_ERROR);
++        else if (err->domain == GST_STREAM_ERROR && err->code == GST_STREAM_ERROR_DECODE)
++            phone_pipe_diagnostic(PHONE_DIAG_RENDERER_DECODE_ERROR);
++        else if (err->domain == GST_STREAM_ERROR && err->code == GST_STREAM_ERROR_CODEC_NOT_FOUND)
++            phone_pipe_diagnostic(PHONE_DIAG_RENDERER_MISSING_CODEC);
+         logger_log(logger, LOGGER_INFO, "GStreamer error (video): %s %s", GST_MESSAGE_SRC_NAME(message),err->message);
+         if (strstr(err->message, "Output window was closed")) {
+             closed_window = TRUE;
+@@ -1116,6 +1150,10 @@ int video_renderer_choose_codec_and_size (bool video_is_jpeg, bool video_is_h265
+                gst_element_state_get_name (old_state),gst_element_state_get_name (new_state));
+     gst_video_pipeline_base_time = gst_element_get_base_time(renderer->appsrc);
+ 
++    /* A bridge receiver stays alive across senders. Keep both negotiated
++     * codecs available; new_sender synchronously flushes every pipeline. */
++    if (phone_pipe_enabled()) return 0;
++
+     /* destroy unused renderers */
+     for (int i = 0; i < n_renderers; i++) {
+         if (renderer_type[i] == renderer) {
+diff --git a/renderers/video_renderer.h b/renderers/video_renderer.h
+index 4a6e012..d72f72e 100644
+--- a/renderers/video_renderer.h
++++ b/renderers/video_renderer.h
+@@ -61,6 +61,7 @@ void video_renderer_init (logger_t *logger, const char *server_name, videoflip_t
+                           bool initial_fullscreen, bool video_sync, bool h265_support, bool coverart_support,
+                           guint playbin_version,  const char *uri);
+ void video_renderer_start ();
++bool video_renderer_pipe_new_sender ();
+ void video_renderer_stop ();
+ void video_renderer_set_device_model(const char *model, const char *name);
+ void video_renderer_set_track_metadata(const char *title, const char *artist, const char *album);
+diff --git a/uxplay.cpp b/uxplay.cpp
+index 5ad4e39..3a7dcb4 100644
+--- a/uxplay.cpp
++++ b/uxplay.cpp
+@@ -73,6 +73,7 @@
+ #include "renderers/video_renderer.h"
+ #include "renderers/audio_renderer.h"
+ #include "renderers/mux_renderer.h"
++#include "renderers/phone_pipe.h"
+ #ifdef DBUS
+ #include <dbus/dbus.h>
+ #endif
+@@ -657,8 +658,17 @@ static void dump_video_to_file(unsigned char *data, int datalen) {
+ }
+ 
+ static gboolean feedback_callback(gpointer loop) {
++    static bool bridge_stream_started = false;
++    if (phone_pipe_enabled()) {
++        bool streaming = phone_pipe_has_frame();
++        if (streaming && !bridge_stream_started) missed_feedback = 0;
++        bridge_stream_started = streaming;
++    }
+     if (open_connections) {
+-        if (missed_feedback_limit && missed_feedback > missed_feedback_limit) {
++        guint active_feedback_limit = phone_pipe_enabled() && !phone_pipe_has_frame() ? 90 : missed_feedback_limit;
++        if (active_feedback_limit && missed_feedback > active_feedback_limit) {
++            phone_pipe_diagnostic(PHONE_DIAG_FEEDBACK_TIMEOUT);
++            phone_pipe_disconnected();
+             LOGI("***ERROR lost connection with client (network problem?)");
+             LOGI("   Interval since last client feedback request exceeds limit of %u seconds", missed_feedback_limit);
+             LOGI("   Sometimes the network connection may recover after a longer delay:\n"
+@@ -682,6 +692,11 @@ static gboolean feedback_callback(gpointer loop) {
+ }
+ 
+ static gboolean reset_callback(gpointer loop) {
++    if (phone_pipe_stop_requested()) {
++        relaunch_video = false;
++        g_main_loop_quit((GMainLoop *) loop);
++        return TRUE;
++    }
+     if (reset_loop) {
+         g_main_loop_quit((GMainLoop *) loop);
+     }
+@@ -2715,16 +2730,20 @@ extern "C" void export_dacp(void *cls, const char *active_remote, const char *da
+ }
+ 
+ extern "C" void conn_init (void *cls) {
++    phone_pipe_diagnostic(PHONE_DIAG_TCP_OPENED);
+     open_connections++;
++    if (open_connections == 1) missed_feedback = 0;
+     LOGD("Open connections: %i", open_connections);
+     //video_renderer_update_background(1);
+ }
+ 
+ extern "C" void conn_destroy (void *cls) {
++    phone_pipe_diagnostic(PHONE_DIAG_TCP_CLOSED);
+     //video_renderer_update_background(-1);
+     open_connections--;
+     LOGD("Open connections: %i", open_connections);
+     if (open_connections == 0) {
++        phone_pipe_disconnected();
+         remote_clock_offset = 0;
+         if (use_audio) {
+             audio_renderer_stop();
+@@ -2744,6 +2763,7 @@ extern "C" void conn_feedback (void *cls) {
+ }
+ 
+ extern "C" void conn_reset (void *cls, int reason) {
++    phone_pipe_disconnected();
+     switch (reason) {
+     case 1:
+         LOGI("*** ERROR lost connection with client (network problem?)");
+@@ -2845,14 +2865,36 @@ extern "C" void video_process (void *cls, raop_ntp_t *ntp, video_decode_struct *
+     }
+ }
+ 
+-#ifdef DBUS
+ extern "C" void mirror_video_running  (void *cls, bool is_running) {
++    phone_pipe_diagnostic(is_running ? PHONE_DIAG_MIRROR_STARTED : PHONE_DIAG_MIRROR_STOPPED);
++    static gint bridge_active_stream = 0;
++    if (phone_pipe_enabled()) {
++        if (is_running) {
++            /* Reject overlap rather than mixing pixels from two senders. */
++            if (!g_atomic_int_compare_and_exchange(&bridge_active_stream, 0, 1)) {
++                phone_pipe_diagnostic(PHONE_DIAG_OVERLAP_REJECTED);
++                phone_pipe_fail();
++                return;
++            }
++            phone_pipe_disconnected();
++            if (!video_renderer_pipe_new_sender()) {
++                phone_pipe_fail();
++                return;
++            }
++            phone_pipe_connected();
++            missed_feedback = 0;
++        } else {
++            phone_pipe_disconnected();
++            g_atomic_int_set(&bridge_active_stream, 0);
++        }
++    }
++#ifdef DBUS
+     if (scrsv != 1) {
+         return;
+     }
+     dbus_screensaver_inhibiter(is_running);
+-}
+ #endif
++}
+ 
+ extern "C" void video_pause (void *cls) {
+     if (use_video) {
+@@ -3190,6 +3232,7 @@ static int start_raop_server (unsigned short display[5], unsigned short tcp[3],
+     raop_cbs.conn_feedback = conn_feedback;
+     raop_cbs.audio_process = audio_process;
+     raop_cbs.video_process = video_process;
++    raop_cbs.diagnostic_event = [](void *cls, unsigned int event) { phone_pipe_diagnostic(event); };
+     raop_cbs.audio_flush = audio_flush;
+     raop_cbs.video_flush = video_flush;
+     raop_cbs.video_pause = video_pause;
+@@ -3210,9 +3253,7 @@ static int start_raop_server (unsigned short display[5], unsigned short tcp[3],
+     raop_cbs.video_reset = video_reset;
+     raop_cbs.video_set_codec_and_size = video_set_codec_and_size;
+     raop_cbs.get_custom_profile = get_custom_profile;
+-#ifdef DBUS
+     raop_cbs.mirror_video_running = mirror_video_running;
+-#endif
+     raop_cbs.on_video_play = on_video_play;
+     raop_cbs.on_video_scrub = on_video_scrub;
+     raop_cbs.on_video_rate = on_video_rate;
+@@ -3378,6 +3419,7 @@ void real_main (int argc, char *argv[]) {
+ #else
+ int main (int argc, char *argv[]) {
+ #endif
++    phone_pipe_init();
+     std::vector<char> server_hw_addr;
+     std::string config_file = "";
+ 
+@@ -3387,7 +3429,7 @@ int main (int argc, char *argv[]) {
+ #endif
+ 
+ #ifdef _WIN32
+-    if (!SetConsoleCtrlHandler(CtrlHandler, TRUE)) {
++    if (!SetConsoleCtrlHandler(CtrlHandler, TRUE) && !phone_pipe_enabled()) {
+         LOGE("Could not set control handler");
+         exit(1);
+     }
+@@ -3432,12 +3474,34 @@ int main (int argc, char *argv[]) {
+     if (rcfile) {
+         config_file = rcfile;
+     } else {	
+-        config_file = find_uxplay_config_file();
++        if (!phone_pipe_enabled()) config_file = find_uxplay_config_file();
+     }
+     if (config_file.length()) {
+         read_config_file(config_file.c_str(), argv[0]);
+     }
+     parse_arguments (argc, argv);
++    if (phone_pipe_enabled()) {
++        const char *session_pin = getenv("IPHONE_CONTROL_AIRPLAY_PIN");
++        size_t pin_length = session_pin ? strlen(session_pin) : 0;
++        if (pin_length < 4 || pin_length > 8 || strspn(session_pin, "0123456789") != pin_length) {
++            fprintf(stderr, "The local receiver requires a session access code.\n");
++            return 2;
++        }
++        password = session_pin;
++        pin_pw = 2;
++        server_name = "iPhone Control";
++        use_audio = false;
++        audiosink = "0";
++        dump_audio = dump_video = false;
++        mux_to_file = false;
++        hls_support = false;
++        render_coverart = false;
++        coverart_filename.clear(); metadata_filename.clear(); ble_filename.clear();
++        keyfile.clear();
++        debug_log = false;
++        nofreeze = true;
++        missed_feedback_limit = 6;
++    }
+ 
+ #if !defined(__APPLE__) || !defined(UXPLAY_HAVE_APPLE_P2P)
+     if (peer_to_peer) {
+@@ -3765,6 +3829,7 @@ int main (int argc, char *argv[]) {
+         stop_dnssd();
+         cleanup();
+     }
++    phone_pipe_status("waiting_for_sender");
+     reconnect:
+     compression_type = 0;
+     close_window = new_window_closing_behavior;

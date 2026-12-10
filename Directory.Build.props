@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.6.0-beta.1</Version>
+    <Authors>iPhone Control contributors</Authors>
+    <Company>iPhone Control</Company>
+    <Copyright>Copyright (c) iPhone Control contributors</Copyright>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+</Project>
+
+

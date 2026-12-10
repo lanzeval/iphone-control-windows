@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/IPhoneControl.App/LivePhoneFrames.cs" Link="LivePhoneFrames.cs" />
+    <Compile Include="../../src/IPhoneControl.App/FreshObservation.cs" Link="FreshObservation.cs" />
+    <Compile Include="../../src/IPhoneControl.App/PhoneStreamPacketReader.cs" Link="PhoneStreamPacketReader.cs" />
+    <Compile Include="../../src/IPhoneControl.App/UsbMirroringSession.cs" Link="UsbMirroringSession.cs" />
+    <Compile Include="../../src/IPhoneControl.App/UserDataPaths.cs" Link="UserDataPaths.cs" />
+    <ProjectReference Include="../../src/IPhoneControl.AgentProtocol/IPhoneControl.AgentProtocol.csproj" />
+  </ItemGroup>
+</Project>
+

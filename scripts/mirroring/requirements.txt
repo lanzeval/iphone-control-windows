@@ -1,0 +1,7 @@
+# Tested with CPython 3.12 on Windows x64. This optional backend uses GPL code.
+pymobiledevice3==11.50.0
+av==19.0.2
+Pillow==13.0.0
+pmd-pytcp==0.3.9
+pmd-net-addr==0.0.3
+pmd-net-proto==0.0.3

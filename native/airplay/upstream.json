@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/FDH2/UxPlay.git",
+  "commit": "d4b7373cb6107b2d8d6c5838991c19d39e2b96ae",
+  "version": "1.74",
+  "license": "GPL-3.0-or-later",
+  "msys2_base_url": "https://repo.msys2.org/distrib/x86_64/msys2-base-x86_64-20260927.tar.xz",
+  "msys2_base_sha256": "ea2f31a0b6ade63914ce441ffb022f0f6aa96982bfefa2326460a26d5fb01322",
+  "tested_toolchain": {
+    "gcc": "16.2.0",
+    "cmake": "4.4.5",
+    "gstreamer": "1.28.8",
+    "ffmpeg": "9.0.2",
+    "openssl": "3.6.5",
+    "libplist": "2.7.0"
+  },
+  "source_archive": {
+    "path": "upstream/UxPlay-d4b7373cb6107b2d8d6c5838991c19d39e2b96ae.tar.gz",
+    "sha256": "d85e077ec7b20d487a2f68bde7febcd1c9941d0f6c83fe740bb10be3268f47bd",
+    "url": "https://codeload.github.com/FDH2/UxPlay/tar.gz/d4b7373cb6107b2d8d6c5838991c19d39e2b96ae"
+  }
+}

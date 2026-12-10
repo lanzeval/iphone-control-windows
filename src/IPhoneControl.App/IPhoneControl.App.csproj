@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22000.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>IPhoneControl</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../IPhoneControl.Core/IPhoneControl.Core.csproj" />
+    <ProjectReference Include="../IPhoneControl.AgentProtocol/IPhoneControl.AgentProtocol.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../../scripts/mirroring/*.py;../../scripts/mirroring/requirements.txt;../../scripts/mirroring/COPYING;../../scripts/mirroring/NOTICE.md" Link="mirroring/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,23 @@
+{
+  "scenario": "observed move, fake delayed backend, 1 warmup + 5 measured samples",
+  "notHardwareMeasurement": true,
+  "delaysMs": {
+    "input": 20,
+    "release": 80,
+    "capture": 40
+  },
+  "before": {
+    "medianMs": 252.14,
+    "minMs": 240.33,
+    "maxMs": 262.36,
+    "releaseCallsPerAction": 2
+  },
+  "after": {
+    "medianMs": 170.36,
+    "minMs": 169.87,
+    "maxMs": 172.91,
+    "releaseCallsPerAction": 1
+  },
+  "change": "Skip duplicate final release only when IConfirmedReleaseBackend positively reports release notifications queued. False/exception retains retry.",
+  "reproduce": "Build IPhoneControl.AgentTests with project-local DOTNET/NUGET environment. Run with --benchmark for optimized path; add --legacy-release to reproduce two-release fallback. This is a fake backend only; no device access. Synthetic scheduling jitter expected."
+}
