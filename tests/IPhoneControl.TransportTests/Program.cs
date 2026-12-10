@@ -4,6 +4,12 @@ using System.Text.Json;
 using IPhoneControl.AgentProtocol;
 using IPhoneControl.App;
 
+// Windows ConnectAsync occupies workers while connecting. This test hosts twelve
+// concurrent clients and both servers in one process, so reserve enough workers
+// for server continuations even on small CI runners.
+ThreadPool.GetMinThreads(out var workerThreads, out var completionThreads);
+ThreadPool.SetMinThreads(Math.Max(workerThreads, 32), completionThreads);
+
 var name = "iphone-control-test-" + Guid.NewGuid().ToString("N");
 var backend = new TestBackend();
 using var dispatcher = new AgentDispatcher(backend);
