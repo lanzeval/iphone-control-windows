@@ -1,4 +1,4 @@
-# iPhone Control
+# iPhone Screen Control Using Windows
 
 Control an iPhone from a Windows PC using Bluetooth Low Energy keyboard and mouse input, without jailbreaking or an extra hardware bridge.
 
